@@ -732,9 +732,50 @@
     showError("");
   });
 
-  $("speakerBtn").addEventListener("click", () => {
+  // Speaker check: 1) a beep played as a normal sound clip, 2) the built-in voice.
+  // Shows a short report so we know which part works in this browser.
+  function beepWav() {
+    const rate = 22050, n = Math.floor(rate * 0.6), samples = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const fade = Math.min(1, i / 500, (n - i) / 500);
+      samples[i] = 0.5 * fade * Math.sin(2 * Math.PI * 880 * i / rate);
+    }
+    return toWav(samples, rate);
+  }
+
+  $("speakerBtn").addEventListener("click", async () => {
     unlockSpeech();
-    speak("Hi, I'm TIBBY. If you can hear me, the speaker works.", true);
+    const note = $("saveNote");
+    const lines = [];
+    // 1) Beep
+    try {
+      const a = new Audio(URL.createObjectURL(beepWav()));
+      a.volume = 1;
+      await a.play();
+      lines.push("Beep: played (did you hear it?)");
+    } catch (e) {
+      lines.push("Beep: blocked (" + (e && e.name ? e.name : e) + ")");
+    }
+    note.textContent = lines.join(" · ");
+    await new Promise((r) => setTimeout(r, 900));
+    // 2) Voice
+    const hasVoice = !!window.speechSynthesis;
+    let count = 0;
+    try { count = hasVoice ? (speechSynthesis.getVoices() || []).length : 0; } catch {}
+    lines.push("Voice engine: " + (hasVoice ? "present, " + count + " voices" : "MISSING"));
+    note.textContent = lines.join(" · ");
+    if (!hasVoice) return;
+    let started = false;
+    const watch = () => { started = true; };
+    const u = new SpeechSynthesisUtterance("Hi, I'm TIBBY. If you can hear me, the speaker works.");
+    u.onstart = watch;
+    u.volume = 1;
+    u.lang = "en-US";
+    try { speechSynthesis.resume(); } catch {}
+    speechSynthesis.speak(u);
+    await new Promise((r) => setTimeout(r, 2500));
+    lines.push("Voice: " + (started || speechSynthesis.speaking ? "started (did you hear it?)" : "did NOT start"));
+    note.textContent = lines.join(" · ");
   });
 
   $("testBtn").addEventListener("click", async () => {
