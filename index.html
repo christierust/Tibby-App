@@ -126,6 +126,11 @@
     width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--bg); color: var(--text); font-size: 16px;
   }
+  .play-btn {
+    display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    font-size: 14px; font-weight: 650; cursor: pointer;
+  }
   .small { font-size: 13px; color: var(--muted); margin: 8px 0 12px; }
   .row { display: flex; gap: 10px; }
   .row .btn { margin-top: 12px; }
@@ -181,6 +186,7 @@
     <div class="row">
       <button class="btn primary" id="saveBtn">Save</button>
       <button class="btn" id="testBtn">Test AI</button>
+      <button class="btn" id="speakerBtn" type="button">Test speaker</button>
     </div>
     <p class="small" id="saveNote"></p>
   </details>
@@ -266,6 +272,15 @@
     name.textContent = who;
     div.appendChild(name);
     div.appendChild(document.createTextNode(text));
+    if (who !== "You") {
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "play-btn";
+      play.textContent = "\u{1F50A} Play";
+      play.style.display = "block";
+      play.addEventListener("click", () => { unlockSpeech(); speak(text, true); });
+      div.appendChild(play);
+    }
     log.appendChild(div);
     div.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -613,17 +628,27 @@
   }
 
   // ---------- Speech ----------
-  let speechUnlocked = false;
+  // iPads/iPhones only let a page speak after a tap. Speaking a short, silent word
+  // during a tap "unlocks" speech so answers can play later (after a B1 press).
+  let speechWorked = false;
   function unlockSpeech() {
     wakeAudio();
-    // iPhones only allow speech after a tap; a silent phrase on the first tap unlocks it
-    if (speechUnlocked || !window.speechSynthesis) return;
+    if (speechWorked || !window.speechSynthesis) return;
     try {
-      const u = new SpeechSynthesisUtterance(" ");
+      try { speechSynthesis.resume(); } catch {}
+      const u = new SpeechSynthesisUtterance("ready");
       u.volume = 0;
+      u.rate = 2;
       speechSynthesis.speak(u);
-      speechUnlocked = true;
     } catch {}
+  }
+
+  function pickVoice() {
+    try {
+      const voices = speechSynthesis.getVoices() || [];
+      return voices.find((v) => /^en[-_]US/i.test(v.lang) && v.localService) ||
+             voices.find((v) => /^en/i.test(v.lang)) || null;
+    } catch { return null; }
   }
 
   function forSpeech(text) {
@@ -634,23 +659,44 @@
       .replace(/\s+/g, " ").trim();
   }
 
-  function speak(text) {
+  function speak(text, fromTap) {
     return new Promise((resolve) => {
-      if (!window.speechSynthesis) { resolve(); return; }
+      if (!window.speechSynthesis) {
+        showError("This browser can't speak answers out loud. The answer is shown on screen.");
+        resolve(); return;
+      }
       setState("speaking", "");
       releaseMic();
-      speechSynthesis.cancel();
-      try { speechSynthesis.resume(); } catch {}   // iOS sometimes leaves speech paused
+      // Only cancel if something is already talking: on iPads, cancel() right before
+      // speak() can make the new speech silently disappear.
+      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+      try { speechSynthesis.resume(); } catch {}
       const u = new SpeechSynthesisUtterance(forSpeech(text));
+      const voice = pickVoice();
+      try { if (voice) u.voice = voice; } catch {}
+      u.lang = (voice && voice.lang) || "en-US";
       u.rate = 1.0;
       u.volume = 1.0;
-      u.lang = "en-US";
-      let done = false;
-      const finish = () => { if (!done) { done = true; resolve(); } };
+      let done = false, started = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (state === "speaking") setState("idle", "Press B1 to ask another question.");
+        resolve();
+      };
+      u.onstart = () => { started = true; speechWorked = true; };
       u.onend = finish;
       u.onerror = finish;
-      // Safety net: some phones never fire "end"
-      setTimeout(finish, Math.max(4000, text.length * 120));
+      // If the iPad blocked automatic speech, say so and offer the Play button
+      setTimeout(() => {
+        if (!started && !done) {
+          showError("The iPad didn't play the answer by itself. Tap \u{1F50A} Play on the answer, " +
+            "and check the iPad isn't on silent and the volume is up.");
+          finish();
+        }
+      }, 2500);
+      // Safety net: some devices never fire "end"
+      setTimeout(finish, Math.max(6000, text.length * 120));
       speechSynthesis.speak(u);
     });
   }
@@ -684,6 +730,11 @@
     store.set("base", $("baseInput").value.trim() || DEFAULTS.base);
     $("saveNote").textContent = "Saved.";
     showError("");
+  });
+
+  $("speakerBtn").addEventListener("click", () => {
+    unlockSpeech();
+    speak("Hi, I'm TIBBY. If you can hear me, the speaker works.", true);
   });
 
   $("testBtn").addEventListener("click", async () => {
