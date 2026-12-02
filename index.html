@@ -189,8 +189,9 @@
 (() => {
   // ---------- Settings ----------
   const DEVICE_NAME = "TIBBY_peripheral";
-  const SERVICE_UUID = 0x180d;          // TIBBY service (Espressif example's heart-rate IDs)
-  const STREAM_UUID = 0x2a37;           // audio stream + "BTN" button message
+  // Full 128-bit UUIDs: some phone browsers (e.g. Bluefy) don't accept the short numbers
+  const SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb";  // TIBBY service (0x180D)
+  const STREAM_UUID = "00002a37-0000-1000-8000-00805f9b34fb";   // "BTN" messages (0x2A37)
   const MIN_RECORD_MS = 1000;           // ignore a "stop" press sooner than this
   const DEFAULTS = {
     base: "https://api.ai.it.ufl.edu/v1/",
@@ -275,14 +276,31 @@
       return;
     }
     unlockSpeech();
-    try {
-      device = await navigator.bluetooth.requestDevice({
-        filters: [{ name: DEVICE_NAME }],
-        optionalServices: [SERVICE_UUID],
-      });
-    } catch (e) {
-      if (e && e.name === "NotFoundError") return;   // user closed the picker
-      showError("Couldn't search for TIBBY: " + (e && e.message ? e.message : e));
+    // Try 3 ways of searching, from most specific to most general,
+    // because different phone browsers accept different search options
+    const searches = [
+      { filters: [{ name: DEVICE_NAME }], optionalServices: [SERVICE_UUID] },
+      { filters: [{ namePrefix: "TIBBY" }], optionalServices: [SERVICE_UUID] },
+      { acceptAllDevices: true, optionalServices: [SERVICE_UUID] },
+    ];
+    let lastErr = null;
+    device = null;
+    for (const opts of searches) {
+      try {
+        device = await navigator.bluetooth.requestDevice(opts);
+        break;
+      } catch (e) {
+        // NotFoundError = you closed the list (or picked nothing): stop here
+        if (e && e.name === "NotFoundError") return;
+        lastErr = e;
+      }
+    }
+    if (!device) {
+      const name = lastErr && lastErr.name ? lastErr.name + ": " : "";
+      const msg = lastErr && lastErr.message ? lastErr.message : String(lastErr);
+      showError("Couldn't search for TIBBY. The phone said: " + name + msg +
+        " | Check Bluetooth is on and this browser is allowed to use it" +
+        " (iPhone: Settings > Bluefy > Bluetooth).");
       return;
     }
     wantConnected = true;
@@ -305,7 +323,7 @@
       return true;
     } catch (e) {
       setConn("off", "Not connected");
-      showError("Couldn't connect to TIBBY: " + (e && e.message ? e.message : e) +
+      showError("Couldn't connect to TIBBY: " + (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : e) +
         ". Check it's powered on and not connected to a laptop.");
       return false;
     }
