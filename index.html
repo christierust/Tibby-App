@@ -316,7 +316,7 @@
     wantConnected = true;
     device.addEventListener("gattserverdisconnected", onDisconnected);
     await connectGatt();
-    await getMic().catch(() => {});   // ask for the microphone now, while you're here
+    await getMic().then(releaseMic).catch(() => {});   // ask permission now, then close the mic
     keepAwake();
   }
 
@@ -461,12 +461,21 @@
     recTimer = setTimeout(() => { if (state === "recording") stopRecording(); }, max * 1000);
   }
 
+  function releaseMic() {
+    // Close the microphone. While it's open, iPads switch to "phone call" audio,
+    // which makes the spoken answer go quiet or silent.
+    if (micStream) micStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+    micStream = null;
+  }
+
   function stopCapture() {
-    if (!recorder) return;
-    try { recorder.src.disconnect(); } catch {}
-    try { recorder.proc.disconnect(); } catch {}
-    recorder.proc.onaudioprocess = null;
-    recorder = null;
+    if (recorder) {
+      try { recorder.src.disconnect(); } catch {}
+      try { recorder.proc.disconnect(); } catch {}
+      recorder.proc.onaudioprocess = null;
+      recorder = null;
+    }
+    releaseMic();
   }
 
   function stopRecording() {
@@ -629,9 +638,13 @@
     return new Promise((resolve) => {
       if (!window.speechSynthesis) { resolve(); return; }
       setState("speaking", "");
+      releaseMic();
       speechSynthesis.cancel();
+      try { speechSynthesis.resume(); } catch {}   // iOS sometimes leaves speech paused
       const u = new SpeechSynthesisUtterance(forSpeech(text));
       u.rate = 1.0;
+      u.volume = 1.0;
+      u.lang = "en-US";
       let done = false;
       const finish = () => { if (!done) { done = true; resolve(); } };
       u.onend = finish;
