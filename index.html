@@ -279,30 +279,37 @@
       return;
     }
     unlockSpeech();
-    // One search that matches TIBBY by its name, a name prefix, or its Bluetooth service
-    // (iPads sometimes remember an older name, e.g. "BLEPeripheral-App").
-    const opts = all
-      ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
-      : { filters: [
-            { name: DEVICE_NAME },
-            { namePrefix: "TIBBY" },
-            { namePrefix: "BLEPeripheral" },
-            { services: [SERVICE_UUID] },
-          ], optionalServices: [SERVICE_UUID] };
-    try {
-      device = await navigator.bluetooth.requestDevice(opts);
-    } catch (e) {
-      device = null;
-      if (e && e.name === "NotFoundError") {
-        // List closed or nothing picked
-        showError(all
-          ? "No device picked. Make sure TIBBY is on and not connected to anything else " +
-            "(the laptop, nRF Connect, or the iPad's Bluetooth settings), press B2, and try again."
-          : "Didn't see TIBBY? Tap \"Show all Bluetooth devices\" below.");
-        return;
+    // Search the way that worked on the iPad first (by exact name). Only if the browser
+    // refuses that search do we try broader ones. "Show all" lists every nearby device.
+    const searches = all
+      ? [{ acceptAllDevices: true, optionalServices: [SERVICE_UUID] }]
+      : [
+          { filters: [{ name: DEVICE_NAME }], optionalServices: [SERVICE_UUID] },
+          { filters: [{ namePrefix: "TIBBY" }], optionalServices: [SERVICE_UUID] },
+          { acceptAllDevices: true, optionalServices: [SERVICE_UUID] },
+        ];
+    let lastErr = null;
+    device = null;
+    for (const opts of searches) {
+      try {
+        device = await navigator.bluetooth.requestDevice(opts);
+        break;
+      } catch (e) {
+        if (e && e.name === "NotFoundError") {
+          // List closed or nothing picked
+          showError(all
+            ? "No device picked. Make sure TIBBY is on and not connected to anything else " +
+              "(the laptop, nRF Connect, or the iPad's Bluetooth settings), press B2, and try again."
+            : "Didn't see TIBBY? Press B2 on the board, wait 5 seconds, and try again, " +
+              "or tap \"Show all Bluetooth devices\".");
+          return;
+        }
+        lastErr = e;
       }
-      showError("Couldn't search for TIBBY. The phone said: " + (e && e.name ? e.name + ": " : "") +
-        (e && e.message ? e.message : e) +
+    }
+    if (!device) {
+      showError("Couldn't search for TIBBY. The phone said: " + (lastErr && lastErr.name ? lastErr.name + ": " : "") +
+        (lastErr && lastErr.message ? lastErr.message : lastErr) +
         " | Check Bluetooth is on and this browser is allowed to use it (iPad: Settings > Bluefy > Bluetooth).");
       return;
     }
