@@ -151,6 +151,7 @@
   </section>
 
   <button class="btn primary" id="connectBtn">Connect to TIBBY</button>
+  <button class="btn" id="allBtn" type="button">Show all Bluetooth devices</button>
   <div class="notice error" id="errorBox" hidden></div>
 
   <div class="log-head">
@@ -247,6 +248,8 @@
     connPill.dataset.conn = mode;
     connText.textContent = text;
     connectBtn.textContent = mode === "connected" ? "Disconnect" : "Connect to TIBBY";
+    const allBtn = document.getElementById("allBtn");
+    if (allBtn) allBtn.hidden = mode === "connected";
   }
 
   function showError(msg) {
@@ -268,7 +271,7 @@
   }
 
   // ---------- Bluetooth ----------
-  async function connect() {
+  async function connect(all) {
     showError("");
     if (!navigator.bluetooth) {
       showError("This browser can't use Bluetooth. On iPhone, open this page in the Bluefy app. " +
@@ -276,31 +279,31 @@
       return;
     }
     unlockSpeech();
-    // Try 3 ways of searching, from most specific to most general,
-    // because different phone browsers accept different search options
-    const searches = [
-      { filters: [{ name: DEVICE_NAME }], optionalServices: [SERVICE_UUID] },
-      { filters: [{ namePrefix: "TIBBY" }], optionalServices: [SERVICE_UUID] },
-      { acceptAllDevices: true, optionalServices: [SERVICE_UUID] },
-    ];
-    let lastErr = null;
-    device = null;
-    for (const opts of searches) {
-      try {
-        device = await navigator.bluetooth.requestDevice(opts);
-        break;
-      } catch (e) {
-        // NotFoundError = you closed the list (or picked nothing): stop here
-        if (e && e.name === "NotFoundError") return;
-        lastErr = e;
+    // One search that matches TIBBY by its name, a name prefix, or its Bluetooth service
+    // (iPads sometimes remember an older name, e.g. "BLEPeripheral-App").
+    const opts = all
+      ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
+      : { filters: [
+            { name: DEVICE_NAME },
+            { namePrefix: "TIBBY" },
+            { namePrefix: "BLEPeripheral" },
+            { services: [SERVICE_UUID] },
+          ], optionalServices: [SERVICE_UUID] };
+    try {
+      device = await navigator.bluetooth.requestDevice(opts);
+    } catch (e) {
+      device = null;
+      if (e && e.name === "NotFoundError") {
+        // List closed or nothing picked
+        showError(all
+          ? "No device picked. Make sure TIBBY is on and not connected to anything else " +
+            "(the laptop, nRF Connect, or the iPad's Bluetooth settings), press B2, and try again."
+          : "Didn't see TIBBY? Tap \"Show all Bluetooth devices\" below.");
+        return;
       }
-    }
-    if (!device) {
-      const name = lastErr && lastErr.name ? lastErr.name + ": " : "";
-      const msg = lastErr && lastErr.message ? lastErr.message : String(lastErr);
-      showError("Couldn't search for TIBBY. The phone said: " + name + msg +
-        " | Check Bluetooth is on and this browser is allowed to use it" +
-        " (iPhone: Settings > Bluefy > Bluetooth).");
+      showError("Couldn't search for TIBBY. The phone said: " + (e && e.name ? e.name + ": " : "") +
+        (e && e.message ? e.message : e) +
+        " | Check Bluetooth is on and this browser is allowed to use it (iPad: Settings > Bluefy > Bluetooth).");
       return;
     }
     wantConnected = true;
@@ -323,8 +326,12 @@
       return true;
     } catch (e) {
       setConn("off", "Not connected");
-      showError("Couldn't connect to TIBBY: " + (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : e) +
-        ". Check it's powered on and not connected to a laptop.");
+      const notTibby = e && e.name === "NotFoundError";
+      showError(notTibby
+        ? "That device isn't TIBBY (it doesn't have TIBBY's Bluetooth service). Try again and pick another one."
+        : "Couldn't connect to TIBBY: " + (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : e) +
+          ". Check it's powered on and not connected to a laptop.");
+      if (notTibby) { wantConnected = false; try { device.gatt.disconnect(); } catch {} }
       return false;
     }
   }
@@ -375,18 +382,30 @@
   }
 
   // ---------- Microphone ----------
-  async function getMic() {
-    if (micStream && micStream.getAudioTracks().some((t) => t.readyState === "live")) return micStream;
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    return micStream;
+  // Records the raw sound with Web Audio and builds a WAV file itself.
+  // (The browser's built-in MediaRecorder often saves an EMPTY file on iPad/iPhone in-app browsers.)
+  const WAV_RATE = 16000;            // what speech-to-text needs
+  let audioCtx = null, pcm = [], pcmRate = 48000;
+
+  function wakeAudio() {
+    // iPads only start audio after a tap, so this runs on every tap (Connect, the circle, Test AI)
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state !== "running") audioCtx.resume();
+    } catch {}
   }
 
-  function pickMime() {
-    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return "";
-    for (const t of ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"]) {
-      if (MediaRecorder.isTypeSupported(t)) return t;
-    }
-    return "";
+  async function getMic() {
+    const live = micStream && micStream.getAudioTracks().some((t) => t.readyState === "live" && !t.muted);
+    if (live) return micStream;
+    if (micStream) micStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    return micStream;
   }
 
   async function startRecording() {
@@ -401,22 +420,30 @@
       await getMic();
     } catch (e) {
       showError("Microphone not available: " + (e && e.message ? e.message : e) +
-        ". Allow microphone access for this page.");
+        ". Allow the microphone (iPad: Settings > Bluefy > Microphone), then reopen the app.");
       return;
     }
-    if (!window.MediaRecorder) {
+    if (!audioCtx) {
       showError("This browser can't record audio. Try updating iOS or the browser.");
       return;
     }
-    const mime = pickMime();
-    recorder = mime ? new MediaRecorder(micStream, { mimeType: mime }) : new MediaRecorder(micStream);
-    chunks = [];
-    recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    recorder.onstop = () => {
-      const type = recorder.mimeType || mime || "audio/mp4";
-      handleRecording(new Blob(chunks, { type }));
+    if (audioCtx.state !== "running") {
+      try { await audioCtx.resume(); } catch {}
+    }
+    if (audioCtx.state !== "running") {
+      showError("The iPad paused the microphone. Tap the big circle once to wake it up, then press B1 again.");
+      return;
+    }
+    pcm = [];
+    pcmRate = audioCtx.sampleRate;
+    const src = audioCtx.createMediaStreamSource(micStream);
+    const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+    proc.onaudioprocess = (e) => {
+      if (state === "recording") pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));
     };
-    recorder.start();
+    src.connect(proc);
+    proc.connect(audioCtx.destination);   // needed for it to run; it outputs silence, so no echo
+    recorder = { src, proc };
     recStart = Date.now();
     const max = cfg().maxSec;
     setState("recording", "0s · press B1 again when you're done");
@@ -427,16 +454,71 @@
     recTimer = setTimeout(() => { if (state === "recording") stopRecording(); }, max * 1000);
   }
 
+  function stopCapture() {
+    if (!recorder) return;
+    try { recorder.src.disconnect(); } catch {}
+    try { recorder.proc.disconnect(); } catch {}
+    recorder.proc.onaudioprocess = null;
+    recorder = null;
+  }
+
   function stopRecording() {
     clearTimeout(recTimer); clearInterval(tickTimer);
     setState("thinking", "Working out what you said...");
-    try { recorder.stop(); } catch { setState("idle", ""); }
+    stopCapture();
+    let total = 0;
+    for (const c of pcm) total += c.length;
+    if (!total) {
+      pcm = [];
+      showError("No audio was recorded: the microphone sent nothing. Tap the big circle once to wake it, " +
+        "and check Settings > Bluefy > Microphone is on.");
+      setState("idle", "Press B1 to try again.");
+      return;
+    }
+    // Join the pieces, then shrink to 16 kHz by averaging
+    const ratio = pcmRate / WAV_RATE;
+    const n = Math.floor(total / ratio);
+    const all = new Float32Array(total);
+    let o = 0;
+    for (const c of pcm) { all.set(c, o); o += c.length; }
+    pcm = [];
+    const out = new Float32Array(n);
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * ratio), b = Math.min(total, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      for (let j = a; j < b; j++) sum += all[j];
+      out[i] = b > a ? sum / (b - a) : all[a];
+      peak = Math.max(peak, Math.abs(out[i]));
+    }
+    if (peak < 0.0005) {
+      showError("The microphone only heard silence. Check Settings > Bluefy > Microphone is on, " +
+        "then fully close and reopen Bluefy.");
+      setState("idle", "Press B1 to try again.");
+      return;
+    }
+    handleRecording(toWav(out, WAV_RATE));
+  }
+
+  function toWav(samples, rate) {
+    const v = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const text = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
+    text(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVE");
+    text(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    text(36, "data"); v.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const x = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, x < 0 ? x * 32768 : x * 32767, true);
+    }
+    return new Blob([v.buffer], { type: "audio/wav" });
   }
 
   // ---------- AI ----------
   function extFor(type) {
     if (type.includes("webm")) return "webm";
     if (type.includes("ogg")) return "ogg";
+    if (type.includes("wav")) return "wav";
     return "m4a";
   }
 
@@ -517,6 +599,7 @@
   // ---------- Speech ----------
   let speechUnlocked = false;
   function unlockSpeech() {
+    wakeAudio();
     // iPhones only allow speech after a tap; a silent phrase on the first tap unlocks it
     if (speechUnlocked || !window.speechSynthesis) return;
     try {
@@ -598,11 +681,8 @@
   function clearAndReset() {
     run++;
     clearTimeout(recTimer); clearInterval(tickTimer);
-    if (recorder) {
-      recorder.onstop = null;
-      try { if (recorder.state !== "inactive") recorder.stop(); } catch {}
-      recorder = null;
-    }
+    stopCapture();
+    pcm = [];
     try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch {}
     log.innerHTML = "";
     const p = document.createElement("p");
@@ -616,7 +696,10 @@
   // ---------- Wire up ----------
   $("clearBtn").addEventListener("click", clearAndReset);
   connectBtn.addEventListener("click", () => {
-    if (connPill.dataset.conn === "connected") disconnect(); else connect();
+    if (connPill.dataset.conn === "connected") disconnect(); else connect(false);
+  });
+  $("allBtn").addEventListener("click", () => {
+    if (connPill.dataset.conn !== "connected") connect(true);
   });
   orb.addEventListener("click", () => { unlockSpeech(); onButton(); });
 
